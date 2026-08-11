@@ -8,6 +8,7 @@ from telegram.constants import ParseMode
 from telegram.error import BadRequest
 
 from mfp_agent import telegram as telegram_module
+from mfp_agent.config import MULTIMODALITY_TEXT_ONLY, LLMSettings
 from mfp_agent.telegram import (
     TelegramAgentBot,
     _parse_args,
@@ -160,28 +161,19 @@ def test_agent_worker_processes_audio_requests_one_at_a_time():
     asyncio.run(exercise())
 
 
-def test_parse_args_defaults_to_llama_server(monkeypatch):
-    monkeypatch.delenv("MFP_MODEL_BACKEND", raising=False)
-    assert _parse_args([]).backend == "llama-server"
+def test_parse_args_leaves_the_mode_to_the_configuration():
+    # None means "whatever llm.mode in config.json says".
+    assert _parse_args([]).mode is None
 
 
-def test_parse_args_accepts_ollama_positional():
-    assert _parse_args(["ollama"]).backend == "ollama"
+def test_parse_args_accepts_a_mode_positional():
+    assert _parse_args(["remote"]).mode == "remote"
+    assert _parse_args(["local"]).mode == "local"
 
 
-def test_parse_args_rejects_unknown_backend():
+def test_parse_args_rejects_an_unknown_mode():
     with pytest.raises(SystemExit):
         _parse_args(["bogus"])
-
-
-def test_parse_args_falls_back_to_env(monkeypatch):
-    monkeypatch.setenv("MFP_MODEL_BACKEND", "ollama")
-    assert _parse_args([]).backend == "ollama"
-
-
-def test_parse_args_explicit_arg_overrides_env(monkeypatch):
-    monkeypatch.setenv("MFP_MODEL_BACKEND", "ollama")
-    assert _parse_args(["llama-server"]).backend == "llama-server"
 
 
 def test_run_forever_with_restart_retries_after_crash(monkeypatch):
@@ -194,10 +186,7 @@ def test_run_forever_with_restart_retries_after_crash(monkeypatch):
                 raise RuntimeError("boom")
             return None  # clean stop on the third attempt
 
-    captured_backends = []
-
-    def fake_build_application(token, backend):
-        captured_backends.append(backend)
+    def fake_build_application(token):
         assert token == "token"
         return FakeApp()
 
@@ -205,10 +194,9 @@ def test_run_forever_with_restart_retries_after_crash(monkeypatch):
     monkeypatch.setattr(telegram_module, "build_application", fake_build_application)
     monkeypatch.setattr(telegram_module.time, "sleep", lambda seconds: sleeps.append(seconds))
 
-    run_forever_with_restart("token", "ollama")
+    run_forever_with_restart("token")
 
     assert len(calls) == 3
-    assert captured_backends == ["ollama", "ollama", "ollama"]
     assert sleeps == [
         telegram_module.DEFAULT_RESTART_DELAY,
         telegram_module.DEFAULT_RESTART_DELAY * 2,
@@ -221,11 +209,11 @@ def test_run_forever_with_restart_propagates_keyboard_interrupt(monkeypatch):
             raise KeyboardInterrupt
 
     monkeypatch.setattr(
-        telegram_module, "build_application", lambda token, backend: FakeApp()
+        telegram_module, "build_application", lambda token: FakeApp()
     )
 
     with pytest.raises(KeyboardInterrupt):
-        run_forever_with_restart("token", "llama-server")
+        run_forever_with_restart("token")
 
 
 def test_run_forever_with_restart_stops_cleanly_without_restarting(monkeypatch):
@@ -237,13 +225,13 @@ def test_run_forever_with_restart_stops_cleanly_without_restarting(monkeypatch):
             return None
 
     monkeypatch.setattr(
-        telegram_module, "build_application", lambda token, backend: FakeApp()
+        telegram_module, "build_application", lambda token: FakeApp()
     )
     monkeypatch.setattr(
         telegram_module.time, "sleep", lambda seconds: pytest.fail("should not sleep")
     )
 
-    run_forever_with_restart("token", "llama-server")
+    run_forever_with_restart("token")
 
     assert calls == [1]
 
@@ -283,7 +271,9 @@ def test_audio_handler_downloads_converts_and_updates_text_history(monkeypatch):
             self.replies.append((text, kwargs))
 
     async def exercise():
-        service = TelegramAgentBot(agent=object(), allowed_user_ids={123})
+        service = TelegramAgentBot(
+            agent=SimpleNamespace(settings=LLMSettings()), allowed_user_ids={123}
+        )
         message = FakeMessage()
         update = SimpleNamespace(
             effective_user=SimpleNamespace(id=123),
@@ -306,5 +296,44 @@ def test_audio_handler_downloads_converts_and_updates_text_history(monkeypatch):
         assert message.replies == [
             ("*Done*", {"parse_mode": ParseMode.MARKDOWN_V2})
         ]
+
+    asyncio.run(exercise())
+
+
+def test_audio_handler_declines_when_the_model_is_text_only(monkeypatch):
+    monkeypatch.setattr(
+        "mfp_agent.telegram.convert_to_model_wav",
+        lambda *args: pytest.fail("text-only should not download or convert audio"),
+    )
+
+    class FakeMessage:
+        audio = None
+        voice = SimpleNamespace(file_id="voice-file")
+
+        def __init__(self):
+            self.replies = []
+
+        async def reply_text(self, text, **kwargs):
+            self.replies.append(text)
+
+    async def exercise():
+        service = TelegramAgentBot(
+            agent=SimpleNamespace(
+                settings=LLMSettings(multimodality=MULTIMODALITY_TEXT_ONLY)
+            ),
+            allowed_user_ids={123},
+        )
+        message = FakeMessage()
+        update = SimpleNamespace(
+            effective_user=SimpleNamespace(id=123),
+            effective_chat=SimpleNamespace(id=456),
+            effective_message=message,
+        )
+
+        await service.handle_audio(update, SimpleNamespace(bot=None))
+
+        assert len(message.replies) == 1
+        assert "text-only model" in message.replies[0]
+        assert service.histories == {}
 
     asyncio.run(exercise())

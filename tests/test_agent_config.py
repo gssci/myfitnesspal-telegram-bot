@@ -1,6 +1,16 @@
-import pytest
+import asyncio
 
-from mfp_agent.config import _resolve_env, load_mcp_connections
+import pytest
+from langchain_core.messages import AIMessage
+
+from mfp_agent.agent import MyFitnessPalAgent
+from mfp_agent.config import (
+    AgentSettings,
+    AppConfig,
+    _resolve_env,
+    load_mcp_connections,
+    set_config,
+)
 
 
 def test_resolve_env(monkeypatch):
@@ -19,54 +29,54 @@ def test_project_mcp_config_loads():
     assert connections["myfitnesspal"]["transport"] == "stdio"
 
 
-def test_agent_limits_unconstrained_by_default(monkeypatch):
-    monkeypatch.delenv("OPENAI_MAX_TOKENS", raising=False)
-    monkeypatch.delenv("MFP_AGENT_RECURSION_LIMIT", raising=False)
-    import asyncio
-    from langchain_core.messages import AIMessage
-    from mfp_agent.agent import MyFitnessPalAgent
+class FakeGraph:
+    def __init__(self):
+        self.passed_config = None
 
-    class FakeGraph:
-        def __init__(self):
-            self.passed_config = None
+    async def ainvoke(self, state, config):
+        self.passed_config = config
+        return {"messages": [*state["messages"], AIMessage(content="OK")]}
 
-        async def ainvoke(self, state, config):
-            self.passed_config = config
-            return {"messages": [*state["messages"], AIMessage(content="OK")]}
+
+def run_one_request(agent_settings: AgentSettings) -> dict:
+    config = set_config(AppConfig(agent=agent_settings))
+    assert config.agent is agent_settings
 
     async def exercise():
         agent = MyFitnessPalAgent()
         agent._agent = FakeGraph()
-
         answer, _ = await agent.ask("hello")
         assert answer == "OK"
-        assert "recursion_limit" not in agent._agent.passed_config
+        return agent._agent.passed_config
 
-    asyncio.run(exercise())
+    return asyncio.run(exercise())
 
 
-def test_agent_limits_explicit_env_override(monkeypatch):
-    monkeypatch.setenv("OPENAI_MAX_TOKENS", "4096")
-    monkeypatch.setenv("MFP_AGENT_RECURSION_LIMIT", "50")
-    import asyncio
-    from langchain_core.messages import AIMessage
-    from mfp_agent.agent import MyFitnessPalAgent
+def test_agent_limits_unconstrained_by_default():
+    passed = run_one_request(AgentSettings())
 
-    class FakeGraph:
-        def __init__(self):
-            self.passed_config = None
+    assert "recursion_limit" not in passed
 
-        async def ainvoke(self, state, config):
-            self.passed_config = config
-            return {"messages": [*state["messages"], AIMessage(content="OK")]}
 
-    async def exercise():
-        agent = MyFitnessPalAgent()
-        agent._agent = FakeGraph()
+def test_agent_recursion_limit_is_applied():
+    passed = run_one_request(AgentSettings(recursion_limit=50))
 
-        answer, _ = await agent.ask("hello")
-        assert answer == "OK"
-        assert agent._agent.passed_config["recursion_limit"] == 50
+    assert passed["recursion_limit"] == 50
 
-    asyncio.run(exercise())
 
+def test_debug_off_attaches_no_trace_callback():
+    passed = run_one_request(AgentSettings(debug=False))
+
+    assert [type(callback).__name__ for callback in passed["callbacks"]] == [
+        "ToolCallLogger"
+    ]
+
+
+def test_debug_on_attaches_the_trace_callback(tmp_path):
+    passed = run_one_request(
+        AgentSettings(debug=True, log_path=str(tmp_path / "trace.jsonl"))
+    )
+
+    assert "AgentTraceCallback" in [
+        type(callback).__name__ for callback in passed["callbacks"]
+    ]

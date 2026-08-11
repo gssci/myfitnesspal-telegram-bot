@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import base64
 import logging
-import os
 from contextlib import AsyncExitStack
 from pathlib import Path
 from time import monotonic
@@ -15,19 +14,19 @@ from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_mcp_adapters.tools import load_mcp_tools
 from langchain_openai import ChatOpenAI
 
-from .config import load_mcp_connections
+from .config import (
+    LLMSettings,
+    get_config,
+    load_config,
+    load_mcp_connections,
+    set_config,
+)
 from .history import compact_history, trim_history
 from .logging_setup import configure_logging
 from .temporal import create_datetime_prompt
 from .tracing import AgentTraceCallback, ToolCallLogger
 
 LOGGER = logging.getLogger("mfp_agent")
-
-BACKEND_LLAMA_SERVER = "llama-server"
-BACKEND_OLLAMA = "ollama"
-SUPPORTED_BACKENDS = (BACKEND_LLAMA_SERVER, BACKEND_OLLAMA)
-DEFAULT_BACKEND = BACKEND_LLAMA_SERVER
-DEFAULT_MODEL = "gemma-4-e4b"
 
 # mfp_log_food does the search-resolve-rank-add loop server side, so the tools
 # that were only ever steps of it — mfp_resolve_meal_food, mfp_get_food_details
@@ -121,21 +120,28 @@ failed and why. Example:
 """
 
 
-class MyFitnessPalAgent:
-    def __init__(self, backend: str | None = None) -> None:
-        """Create the agent, picking the LLM backend to run against.
+class AudioNotSupportedError(RuntimeError):
+    """Raised when audio arrives but the model is configured as text-only."""
 
-        `backend` selects the model provider: "llama-server" (default) talks
-        to a local llama-server via its OpenAI-compatible API; "ollama" talks
-        to a local Ollama server instead. Both default to the gemma-4-e4b
-        model. Falls back to the MFP_MODEL_BACKEND env var, then
-        DEFAULT_BACKEND, when not passed explicitly.
+
+class MyFitnessPalAgent:
+    def __init__(
+        self, mode: str | None = None, settings: LLMSettings | None = None
+    ) -> None:
+        """Create the agent against one OpenAI-compatible chat model.
+
+        Any server speaking that protocol works — a local llama-server, LM
+        Studio, vLLM, or a hosted API. The model comes from the llm section of
+        config.json; `mode` ("local" or "remote") overrides `llm.mode` for this
+        run and is installed process-wide, and `settings` bypasses the file
+        entirely.
         """
-        self.backend = backend or os.getenv("MFP_MODEL_BACKEND", DEFAULT_BACKEND)
-        if self.backend not in SUPPORTED_BACKENDS:
-            raise ValueError(
-                f"Unknown backend {self.backend!r}; expected one of {SUPPORTED_BACKENDS}"
-            )
+        if settings is not None:
+            self.settings = settings
+        elif mode is not None:
+            self.settings = set_config(load_config(mode=mode)).llm
+        else:
+            self.settings = get_config().llm
         self._mcp_client: MultiServerMCPClient | None = None
         self._exit_stack: AsyncExitStack | None = None
         self._agent: Any = None
@@ -179,31 +185,26 @@ class MyFitnessPalAgent:
             self._exit_stack = None
 
     def _build_model(self) -> BaseChatModel:
-        """Build the chat model for whichever backend was selected at launch."""
-        model_name = os.getenv("MFP_MODEL", DEFAULT_MODEL)
-        if self.backend == BACKEND_OLLAMA:
-            try:
-                from langchain_ollama import ChatOllama
-            except ImportError as exc:
-                raise RuntimeError(
-                    "The 'ollama' backend requires the langchain-ollama package. "
-                    "Run `uv sync` (it's already listed in pyproject.toml) and try again."
-                ) from exc
-            return ChatOllama(
-                model=os.getenv("OLLAMA_MODEL", model_name),
-                base_url=os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434"),
-                temperature=0,
-            )
-
+        """Build the chat model from the resolved LLM settings."""
+        settings = self.settings
         model_kwargs: dict[str, Any] = {
-            "model": os.getenv("OPENAI_MODEL", model_name),
-            "base_url": os.getenv("OPENAI_BASE_URL", "http://127.0.0.1:8081/v1"),
-            "api_key": os.getenv("OPENAI_API_KEY", "not-needed"),
-            "temperature": 0,
+            "model": settings.model,
+            "base_url": settings.base_url,
+            "api_key": settings.api_key,
+            "temperature": settings.temperature,
+            # The chat completions API is the one every OpenAI-compatible
+            # server implements; the responses API is OpenAI's own.
             "use_responses_api": False,
         }
-        if max_tokens := os.getenv("OPENAI_MAX_TOKENS"):
-            model_kwargs["max_tokens"] = int(max_tokens)
+        if settings.max_tokens is not None:
+            model_kwargs["max_tokens"] = settings.max_tokens
+        LOGGER.info(
+            "Using %s model %s at %s (multimodality=%s)",
+            settings.mode,
+            settings.model,
+            settings.base_url,
+            settings.multimodality,
+        )
         return ChatOpenAI(**model_kwargs)
 
     async def ask(
@@ -226,9 +227,19 @@ class MyFitnessPalAgent:
         *,
         session_id: str | None = None,
     ) -> tuple[str, list[BaseMessage]]:
-        """Transcribe one WAV request, then handle and retain it as text."""
+        """Transcribe one WAV request, then handle and retain it as text.
+
+        The audio is handed to the chat model raw, so this needs a model that
+        accepts audio input. Configure llm.multimodality accordingly.
+        """
         if not wav_audio:
             raise ValueError("wav_audio must not be empty")
+        if not self.settings.accepts_audio:
+            raise AudioNotSupportedError(
+                f"The configured model {self.settings.model!r} is set to "
+                f"{self.settings.multimodality!r}, so it cannot accept audio. Set "
+                "llm.multimodality to \"text_audio\" in config.json for a model that can."
+            )
         encoded = base64.b64encode(wav_audio).decode("ascii")
         summary = await self._summarize_audio(encoded)
         return await self._invoke(
@@ -279,22 +290,22 @@ class MyFitnessPalAgent:
         if self._agent is None:
             raise RuntimeError("Agent has not been started")
         messages = [*trim_history(compact_history(history or [])), user_message]
+        agent_settings = get_config().agent
         callbacks: list[Any] = [ToolCallLogger()]
-        if os.getenv("MFP_AGENT_DEBUG", "false").lower() in {"1", "true", "yes", "on"}:
-            self.trace_path = Path(os.getenv("MFP_AGENT_LOG", "logs/agent-debug.jsonl")).resolve()
+        if agent_settings.debug:
+            self.trace_path = Path(agent_settings.log_path).resolve()
             callbacks.append(
                 AgentTraceCallback(
                     self.trace_path,
-                    include_prompts=os.getenv("MFP_AGENT_LOG_PROMPTS", "false").lower()
-                    in {"1", "true", "yes", "on"},
+                    include_prompts=agent_settings.log_prompts,
                 )
             )
         config: dict[str, Any] = {
             "callbacks": callbacks,
             "metadata": {"chat_session_id": session_id},
         }
-        if recursion_limit := os.getenv("MFP_AGENT_RECURSION_LIMIT"):
-            config["recursion_limit"] = int(recursion_limit)
+        if agent_settings.recursion_limit is not None:
+            config["recursion_limit"] = agent_settings.recursion_limit
         started = monotonic()
         LOGGER.info("session=%s request started", session_id)
         try:

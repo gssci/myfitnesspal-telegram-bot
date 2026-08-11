@@ -26,9 +26,9 @@ from telegram.ext import (
 )
 from telegram.helpers import escape_markdown
 
-from .agent import DEFAULT_BACKEND, SUPPORTED_BACKENDS, MyFitnessPalAgent
+from .agent import MyFitnessPalAgent
 from .audio import convert_to_model_wav
-from .config import PROJECT_ROOT
+from .config import PROJECT_ROOT, SUPPORTED_MODES, load_config, set_config
 from .logging_setup import configure_logging
 
 LOGGER = logging.getLogger(__name__)
@@ -164,9 +164,8 @@ class TelegramAgentBot:
         self,
         agent: MyFitnessPalAgent | None = None,
         allowed_user_ids: set[int] | None = None,
-        backend: str = DEFAULT_BACKEND,
     ) -> None:
-        self.agent = agent or MyFitnessPalAgent(backend=backend)
+        self.agent = agent or MyFitnessPalAgent()
         self.allowed_user_ids = allowed_user_ids or set()
         self.histories: dict[str, list[BaseMessage]] = {}
         self._session_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -296,10 +295,14 @@ class TelegramAgentBot:
                 "TELEGRAM_ALLOWED_USER_IDS and restart the bot."
             )
             return
+        if self.agent.settings.accepts_audio:
+            accepted = "in text, as a voice message, or as an audio file"
+        else:
+            accepted = "in text (the configured model does not accept audio)"
         await message.reply_text(
-            "Send me a MyFitnessPal request in text, as a voice message, or as "
-            "an audio file. I remember the most recent conversation turns for "
-            "follow-up messages. Use /reset to clear that context."
+            f"Send me a MyFitnessPal request {accepted}. I remember the most "
+            "recent conversation turns for follow-up messages. Use /reset to "
+            "clear that context."
         )
 
     async def reset_command(
@@ -355,6 +358,13 @@ class TelegramAgentBot:
         media = message.audio or message.voice
         if media is None:
             return
+        if not self.agent.settings.accepts_audio:
+            await message.reply_text(
+                "This bot is configured for a text-only model, so I can't listen "
+                "to voice messages. Send your request as text, or point it at a "
+                "model that accepts audio (llm.multimodality in config.json)."
+            )
+            return
 
         session_id = self._session_id(update)
         async with self._session_locks[session_id]:
@@ -379,19 +389,20 @@ class TelegramAgentBot:
             except Exception:
                 LOGGER.exception("Telegram audio request failed for %s", session_id)
                 await message.reply_text(
-                    "I couldn't process that audio message. Check that ffmpeg and "
-                    "the llama-server multimodal projector are available, then try again."
+                    "I couldn't process that audio message. Check that ffmpeg is "
+                    "installed and that the configured model really accepts audio "
+                    "input, then try again."
                 )
                 return
 
         await send_agent_response(message, answer)
 
 
-def build_application(token: str, backend: str = DEFAULT_BACKEND) -> Application:
+def build_application(token: str) -> Application:
     allowed_user_ids = parse_allowed_user_ids(
         os.getenv("TELEGRAM_ALLOWED_USER_IDS")
     )
-    service = TelegramAgentBot(allowed_user_ids=allowed_user_ids, backend=backend)
+    service = TelegramAgentBot(allowed_user_ids=allowed_user_ids)
     application = (
         ApplicationBuilder()
         .token(token)
@@ -417,21 +428,20 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         description="Run the MyFitnessPal Telegram bot.",
     )
     parser.add_argument(
-        "backend",
+        "mode",
         nargs="?",
-        choices=SUPPORTED_BACKENDS,
-        default=os.getenv("MFP_MODEL_BACKEND", DEFAULT_BACKEND),
+        choices=SUPPORTED_MODES,
+        default=None,
         help=(
-            "LLM backend to run the agent against: 'llama-server' (default) for a "
-            "local llama-server OpenAI-compatible endpoint, or 'ollama' for a "
-            "local Ollama server. Both use the gemma-4-e4b model. Defaults to the "
-            "MFP_MODEL_BACKEND env var, or 'llama-server'."
+            "Where to reach the model for this run: 'local' for an OpenAI-compatible "
+            "server on this machine, 'remote' for a hosted OpenAI-compatible API. "
+            "Overrides llm.mode in config.json; omit it to use what that file says."
         ),
     )
     return parser.parse_args(argv)
 
 
-def run_forever_with_restart(token: str, backend: str) -> None:
+def run_forever_with_restart(token: str) -> None:
     """Run the bot, automatically relaunching it if it crashes.
 
     Application.run_polling() only returns without raising on a clean shutdown
@@ -445,7 +455,7 @@ def run_forever_with_restart(token: str, backend: str) -> None:
         attempt += 1
         started = time.monotonic()
         try:
-            build_application(token, backend=backend).run_polling(
+            build_application(token).run_polling(
                 allowed_updates=Update.ALL_TYPES
             )
         except (KeyboardInterrupt, SystemExit):
@@ -471,10 +481,12 @@ def main() -> None:
     load_dotenv(PROJECT_ROOT / ".env")
     token = os.getenv("TELEGRAM_BOT_TOKEN")
     if not token:
-        raise RuntimeError("TELEGRAM_BOT_TOKEN is not set")
+        raise RuntimeError("TELEGRAM_BOT_TOKEN is not set in .env")
+    # Install the configuration, with the optional mode argument applied, before
+    # anything reads it — every restart below then shares the same one.
+    set_config(load_config(mode=_parse_args(sys.argv[1:]).mode))
     configure_logging()
-    args = _parse_args(sys.argv[1:])
-    run_forever_with_restart(token, args.backend)
+    run_forever_with_restart(token)
 
 
 if __name__ == "__main__":

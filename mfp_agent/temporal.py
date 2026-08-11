@@ -1,18 +1,19 @@
 from __future__ import annotations
 
-import os
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from langchain.agents.middleware import ModelRequest, dynamic_prompt
 
+from .config import get_config
+
 
 def configured_timezone() -> ZoneInfo:
-    name = os.getenv("MFP_AGENT_TIMEZONE", "Europe/Rome")
+    name = get_config().agent.timezone
     try:
         return ZoneInfo(name)
     except ZoneInfoNotFoundError as exc:
-        raise ValueError(f"Unknown MFP_AGENT_TIMEZONE: {name}") from exc
+        raise ValueError(f"Unknown agent.timezone in config.json: {name}") from exc
 
 
 def today_in_timezone(

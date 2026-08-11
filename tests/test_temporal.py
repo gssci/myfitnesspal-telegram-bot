@@ -3,6 +3,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from mfp_agent.config import AgentSettings, AppConfig, set_config
 from mfp_agent.temporal import build_temporal_context, configured_timezone
 
 
@@ -43,12 +44,12 @@ def test_the_anchor_is_stable_across_calls_on_the_same_day():
     assert morning == evening
 
 
-def test_timezone_is_configurable(monkeypatch):
-    monkeypatch.setenv("MFP_AGENT_TIMEZONE", "America/New_York")
+def test_timezone_is_configurable():
+    set_config(AppConfig(agent=AgentSettings(timezone="America/New_York")))
     assert configured_timezone().key == "America/New_York"
 
 
-def test_invalid_timezone_has_clear_error(monkeypatch):
-    monkeypatch.setenv("MFP_AGENT_TIMEZONE", "Not/A_Timezone")
-    with pytest.raises(ValueError, match="Unknown MFP_AGENT_TIMEZONE"):
+def test_invalid_timezone_has_clear_error():
+    set_config(AppConfig(agent=AgentSettings(timezone="Not/A_Timezone")))
+    with pytest.raises(ValueError, match="Unknown agent.timezone"):
         configured_timezone()

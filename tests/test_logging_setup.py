@@ -1,10 +1,11 @@
 import logging
 
+from mfp_agent.config import AgentSettings, AppConfig, set_config
 from mfp_agent.logging_setup import configure_logging
 
 
-def test_configure_logging_honors_log_level_env(monkeypatch):
-    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+def test_configure_logging_honors_the_configured_level():
+    set_config(AppConfig(agent=AgentSettings(log_level="DEBUG")))
     root = logging.getLogger()
     previous_handlers = list(root.handlers)
     previous_level = root.level

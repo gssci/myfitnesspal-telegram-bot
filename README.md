@@ -1,8 +1,9 @@
 # MyFitnessPal Telegram Bot
 
 A LangChain agent, exposed via a Telegram bot, that logs food to MyFitnessPal
-on your behalf. Runs entirely on your local machine; tested with a local
-Gemma 4 E4B model.
+on your behalf. It works with any model behind an OpenAI-compatible API, local
+or hosted. Running entirely on your own machine is the default; tested with a
+local Gemma 4 E4B model.
 
 **Example:** send the bot a text or voice message such as *"For dinner I had
 200 g chicken breast, 70 g rice, and 250 g broccoli"* and it logs each item to
@@ -15,12 +16,10 @@ fork of AdamWalt's original repo.
 
 ## Prerequisites
 
-- llama-server exposing its OpenAI-compatible API at `http://127.0.0.1:8081`,
-  with the Gemma 4 multimodal projector loaded. Run it with `--parallel 1`:
-  the bot is a single conversation, and extra slots make consecutive turns land
-  on different ones, evicting the prompt cache that the turn before it filled.
-  (`--cache-reuse` would help too, but llama-server disables it whenever a
-  multimodal projector is loaded.)
+- A model behind an OpenAI-compatible `/v1` API — by default a local server at
+  `http://127.0.0.1:8081/v1`, see [Configuration](#configuration). Voice
+  messages are sent to it as raw audio, so they need an audio-capable
+  multimodal model; without one, set `llm.multimodality` to `text_only`.
 - `ffmpeg` on `PATH`, for Telegram audio conversion.
 - The [myfitnesspal-mcp-python](https://github.com/gssci/myfitnesspal-mcp-python)
   project, with its Python environment set up at the path referenced in `mcp.json`.
@@ -32,8 +31,10 @@ uv sync
 cp .env.example .env  # skip if .env already exists
 ```
 
-Set `MFP_USERNAME` and `MFP_PASSWORD` in `.env`. The checked-in `mcp.json` uses
-`${...}` placeholders, so credentials never live in source control.
+Set `MFP_USERNAME` and `MFP_PASSWORD` in `.env` — it holds nothing but secrets,
+and everything else is configured in `config.json` (see
+[Configuration](#configuration)). The checked-in `mcp.json` uses `${...}`
+placeholders, so credentials never live in source control.
 
 ## Telegram interface
 
@@ -47,8 +48,8 @@ TELEGRAM_ALLOWED_USER_IDS=123456789
 ```
 
 ```bash
-uv run mfp-telegram                # llama-server backend (default)
-uv run mfp-telegram ollama         # local Ollama server instead
+uv run mfp-telegram         # the mode config.json sets (local by default)
+uv run mfp-telegram remote  # override llm.mode for this run
 ```
 
 Access is denied by default. Send `/start` to retrieve your Telegram user ID,
@@ -76,13 +77,49 @@ uv run mfp-agent # terminal chat
 
 ## Configuration
 
-The LLM connection (`OPENAI_MODEL`, `OPENAI_BASE_URL` — must include the `/v1`
-suffix, `OPENAI_API_KEY`) and optional limits (`OPENAI_MAX_TOKENS`,
-`MFP_AGENT_RECURSION_LIMIT`) are set in `.env`; the MCP server command,
-arguments, environment, and transport are configured in `mcp.json`.
-`MFP_AGENT_TIMEZONE` (default `Europe/Rome`) controls the local calendar date
-used to resolve relative dates, recomputed before every model call so a
-long-running server stays correct across midnight.
+Two files, with no overlap between them:
+
+- **`config.json`** holds every setting, and is the only place any of them can
+  come from. It is committed; anything it omits falls back to its default.
+- **`.env`** holds only secrets: `MFP_USERNAME`, `MFP_PASSWORD`,
+  `OPENAI_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USER_IDS`. Nothing
+  there configures behaviour.
+
+An unknown or misspelled key in `config.json` is an error rather than a setting
+that silently does nothing.
+
+### `llm`
+
+Switching between a local model and a hosted one is a matter of these values;
+there is no code change and no provider-specific path.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `mode` | `local` | `local` for a server on this machine, `remote` for a hosted API. Sets the defaults below and whether an API key is required. |
+| `model` | `gemma-4-e4b` (local) | Model name as the server knows it. Required when remote. |
+| `base_url` | `http://127.0.0.1:8081/v1` local, `https://api.openai.com/v1` remote | Must include `/v1`. |
+| `multimodality` | `text_audio` | `text_audio` sends voice messages to the model as raw audio; `text_only` declines them. `text_image` and `audio_transcription` are reserved for future support and rejected for now. |
+| `max_tokens` | `null` | Bound on each model response. |
+| `temperature` | `0` | Sampling temperature. |
+
+The API key is the one LLM value that is a secret, so it is the one that is not
+here: it is read from `OPENAI_API_KEY` in `.env`, and is required only when
+`mode` is `remote`.
+
+### `agent` and `web`
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `agent.timezone` | `Europe/Rome` | Local calendar date used to resolve relative dates, recomputed before every model call so a long-running server stays correct across midnight. |
+| `agent.history_turns` | `6` | Recent turns retained per chat. |
+| `agent.recursion_limit` | `null` | Cap on the tool-call turns one request may take. |
+| `agent.debug` / `agent.log_path` / `agent.log_prompts` | `false` / `logs/agent-debug.jsonl` / `false` | Local request trace. Prompts are only written when explicitly asked for. |
+| `agent.log_level` | `INFO` | Process-wide log level. |
+| `web.host` / `web.port` | `127.0.0.1` / `8000` | Where `mfp-chat` listens. |
+
+The MCP server command, arguments, environment, and transport stay in
+`mcp.json`, which is the standard MCP client format; its `${ENV_VAR}`
+placeholders read the credentials from `.env`.
 
 ## Prompt cost
 

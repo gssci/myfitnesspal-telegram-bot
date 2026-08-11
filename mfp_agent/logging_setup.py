@@ -1,19 +1,21 @@
 from __future__ import annotations
 
 import logging
-import os
+
+from .config import get_config
 
 
 def configure_logging() -> None:
-    """Configure process-wide logging once, honoring LOG_LEVEL.
+    """Configure process-wide logging once, at the configured level.
 
     Every entry point (CLI, web, Telegram) calls this before it can log
-    anything, so `LOG_LEVEL` and the message format stay consistent no matter
-    how the agent is run. Safe to call more than once: `logging.basicConfig`
-    is a no-op after the first call unless a handler is already configured.
+    anything, so `agent.log_level` and the message format stay consistent no
+    matter how the agent is run. Safe to call more than once:
+    `logging.basicConfig` is a no-op after the first call unless a handler is
+    already configured.
     """
     logging.basicConfig(
-        level=os.getenv("LOG_LEVEL", "INFO").upper(),
+        level=get_config().agent.log_level,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     # httpx logs full request URLs, which can include the Telegram bot token

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator
@@ -12,6 +11,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from .agent import MyFitnessPalAgent
+from .config import get_config
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -48,7 +48,14 @@ async def index() -> FileResponse:
 
 @app.get("/api/health")
 async def health() -> dict[str, object]:
-    return {"status": "ok", "tools": app.state.agent.tool_names}
+    settings = app.state.agent.settings
+    return {
+        "status": "ok",
+        "mode": settings.mode,
+        "model": settings.model,
+        "multimodality": settings.multimodality,
+        "tools": app.state.agent.tool_names,
+    }
 
 
 @app.post("/api/chat", response_model=ChatResponse)
@@ -66,10 +73,11 @@ async def chat(request: ChatRequest) -> ChatResponse:
 
 
 def main() -> None:
+    web = get_config().web
     uvicorn.run(
         "mfp_agent.web:app",
-        host=os.getenv("HOST", "127.0.0.1"),
-        port=int(os.getenv("PORT", "8000")),
+        host=web.host,
+        port=web.port,
         reload=False,
     )
 

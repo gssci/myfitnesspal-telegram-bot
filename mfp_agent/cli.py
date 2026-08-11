@@ -9,7 +9,11 @@ from .agent import MyFitnessPalAgent
 async def run() -> None:
     agent = MyFitnessPalAgent()
     await agent.start()
-    print(f"Connected. Loaded tools: {', '.join(agent.tool_names)}")
+    print(
+        f"Connected to {agent.settings.mode} model {agent.settings.model} "
+        f"at {agent.settings.base_url}"
+    )
+    print(f"Loaded tools: {', '.join(agent.tool_names)}")
     print("Type 'quit' to exit.\n")
     history = []
     session_id = str(uuid4())

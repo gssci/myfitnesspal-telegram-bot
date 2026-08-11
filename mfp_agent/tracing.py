@@ -84,7 +84,7 @@ class ToolCallLogger(BaseCallbackHandler):
     """Always-on, human-readable log line for every tool call.
 
     AgentTraceCallback below writes a complete JSONL trace, but it is opt-in
-    (MFP_AGENT_DEBUG) and meant for after-the-fact debugging. This callback
+    (agent.debug) and meant for after-the-fact debugging. This callback
     goes through the standard `logging` module instead, so a one-line summary
     of every tool call — name, arguments, result preview, and timing — shows
     up live wherever the process already logs (terminal, systemd journal,

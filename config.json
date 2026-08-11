@@ -1,0 +1,34 @@
+{
+  "_comment": [
+    "Every setting lives here. Secrets do not: the MyFitnessPal credentials,",
+    "the Telegram bot token and allowlist, and the LLM API key (OPENAI_API_KEY)",
+    "are read from .env. Any key omitted below falls back to its default.",
+    "",
+    "llm.mode: local | remote. Sets the base_url default and whether an API key",
+    "  is required. Any OpenAI-compatible server works in either mode.",
+    "llm.multimodality: text_audio (voice messages are sent to the model as raw",
+    "  audio) | text_only (voice messages are declined). text_image and",
+    "  audio_transcription are reserved for future support and rejected for now."
+  ],
+  "llm": {
+    "mode": "local",
+    "model": "gemma-4-e4b-mlx",
+    "base_url": "http://127.0.0.1:8081/v1",
+    "multimodality": "text_audio",
+    "max_tokens": null,
+    "temperature": 0
+  },
+  "agent": {
+    "timezone": "Europe/Rome",
+    "history_turns": 6,
+    "recursion_limit": null,
+    "debug": true,
+    "log_path": "logs/agent-debug.jsonl",
+    "log_prompts": false,
+    "log_level": "INFO"
+  },
+  "web": {
+    "host": "127.0.0.1",
+    "port": 8000
+  }
+}

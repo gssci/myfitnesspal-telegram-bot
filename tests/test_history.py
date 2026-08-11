@@ -1,6 +1,6 @@
-import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
+from mfp_agent.config import AgentSettings, AppConfig, set_config
 from mfp_agent.history import compact_history, get_history_turn_limit, trim_history
 
 
@@ -40,13 +40,6 @@ def test_compact_history_drops_tool_calls_and_results():
     assert compact_history(messages) == [messages[0], messages[3]]
 
 
-def test_history_turn_limit_from_environment(monkeypatch):
-    monkeypatch.setenv("MFP_CHAT_HISTORY_TURNS", "4")
+def test_history_turn_limit_comes_from_the_configuration():
+    set_config(AppConfig(agent=AgentSettings(history_turns=4)))
     assert get_history_turn_limit() == 4
-
-
-@pytest.mark.parametrize("value", ["0", "-1", "many"])
-def test_history_turn_limit_must_be_positive(monkeypatch, value):
-    monkeypatch.setenv("MFP_CHAT_HISTORY_TURNS", value)
-    with pytest.raises(ValueError, match="positive integer"):
-        get_history_turn_limit()
