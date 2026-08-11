@@ -12,7 +12,7 @@
   ],
   "llm": {
     "mode": "local",
-    "model": "gemma-4-e4b-mlx",
+    "model": "gemma-4-e4b",
     "base_url": "http://127.0.0.1:8081/v1",
     "multimodality": "text_audio",
     "max_tokens": null,

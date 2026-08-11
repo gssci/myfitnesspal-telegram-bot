@@ -14,6 +14,7 @@ from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_mcp_adapters.tools import load_mcp_tools
 from langchain_openai import ChatOpenAI
 
+from .calculator import calculator
 from .config import (
     LLMSettings,
     get_config,
@@ -29,15 +30,14 @@ from .tracing import AgentTraceCallback, ToolCallLogger
 LOGGER = logging.getLogger("mfp_agent")
 
 # mfp_log_food does the search-resolve-rank-add loop server side, so the tools
-# that were only ever steps of it — mfp_resolve_meal_food, mfp_get_food_details
-# — are no longer worth their schema in every prompt. They stay registered on
-# the MCP server for direct use.
+# that were only ever steps of it — mfp_resolve_meal_food, mfp_get_food_details,
+# mfp_add_food_to_diary — are no longer worth their schema in every prompt. They
+# stay registered on the MCP server for direct use.
 ESSENTIAL_MCP_TOOLS = frozenset(
     {
         "refresh_browser_cookies",
         "mfp_get_diary",
         "mfp_log_food",
-        "mfp_add_food_to_diary",
         "mfp_remove_food_from_diary",
         "mfp_get_meal_foods",
         "mfp_search_food",
@@ -88,6 +88,8 @@ fails, still log the others, then report which ones failed and why.
 
 OTHER RULES:
 - Use tools for all account data and changes.
+- Use the calculator tool for arithmetic a question genuinely needs, never on
+  entry, meal or day totals — those already come back from the tools.
 - Call refresh_browser_cookies only after a tool returns an authentication or
   session error — never before, and never as a first step. Then retry the exact
   same call once. An authentication error never means the food is missing, so
@@ -169,6 +171,7 @@ class MyFitnessPalAgent:
             raise
         if not tools:
             raise RuntimeError("The MCP server connected but returned no tools")
+        tools.append(calculator)
         self.tools = tools
         self.tool_names = [tool.name for tool in tools]
 
@@ -291,7 +294,8 @@ class MyFitnessPalAgent:
             raise RuntimeError("Agent has not been started")
         messages = [*trim_history(compact_history(history or [])), user_message]
         agent_settings = get_config().agent
-        callbacks: list[Any] = [ToolCallLogger()]
+        tool_logger = ToolCallLogger()
+        callbacks: list[Any] = [tool_logger]
         if agent_settings.debug:
             self.trace_path = Path(agent_settings.log_path).resolve()
             callbacks.append(
@@ -323,8 +327,12 @@ class MyFitnessPalAgent:
             (message.content for message in reversed(updated) if isinstance(message, AIMessage) and message.content),
             "The agent returned no text response.",
         )
+        usage = tool_logger.usage_summary()
         LOGGER.info(
-            "session=%s request finished in %.2fs", session_id, monotonic() - started
+            "session=%s request finished in %.2fs%s",
+            session_id,
+            monotonic() - started,
+            f" — {usage}" if usage else "",
         )
         return self._message_text(answer), updated
 

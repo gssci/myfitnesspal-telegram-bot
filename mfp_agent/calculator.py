@@ -7,6 +7,7 @@ import operator
 from collections.abc import Callable
 
 from langchain_core.tools import tool
+from pydantic import BaseModel, Field
 
 _BINARY_OPERATORS: dict[type[ast.operator], Callable[[float, float], float]] = {
     ast.Add: operator.add,
@@ -59,14 +60,20 @@ def evaluate_expression(expression: str) -> int | float:
     return int(result) if result.is_integer() else result
 
 
-@tool("calculator")
-def calculator(expression: str) -> str:
-    """Calculate exact arithmetic for quantities, portions, percentages, or unit conversions.
+class CalculatorInput(BaseModel):
+    # An explicit schema keeps the docstring from being repeated inside the
+    # parameter schema, which would carry the whole description twice in the
+    # tool listing every model call reads.
+    expression: str = Field(description="Arithmetic expression, e.g. (138 / 60) * 250")
 
-    Use operators +, -, *, /, //, %, ** and parentheses. Examples: `250 / 60`,
-    `0.25 * 1000` (kg to g), or `(138 / 60) * 250` (calories for 250 g).
-    Always use this tool instead of mental arithmetic when a numeric result affects
-    a diary operation or nutrition answer.
+
+@tool("calculator", args_schema=CalculatorInput)
+def calculator(expression: str) -> str:
+    """Evaluate an arithmetic expression exactly.
+
+    Operators + - * / // % ** and parentheses. Use it for the portions,
+    percentages and unit conversions a question needs — never for diary
+    totals, which the diary tools already return.
     """
     result = evaluate_expression(expression)
     return json.dumps({"expression": expression, "result": result})

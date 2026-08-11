@@ -25,3 +25,12 @@ def test_tool_returns_structured_json():
 def test_unsafe_or_invalid_expressions_are_rejected(expression):
     with pytest.raises(ValueError):
         evaluate_expression(expression)
+
+
+def test_the_description_is_not_carried_twice_in_the_schema():
+    # Without an explicit args_schema the docstring lands on both the tool and
+    # its parameter schema, and the tool listing is read on every model call.
+    schema = calculator.args_schema.model_json_schema()
+    assert calculator.description
+    assert "description" not in schema
+    assert schema["properties"]["expression"]["description"]

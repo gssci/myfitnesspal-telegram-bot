@@ -11,7 +11,6 @@ def test_only_requested_mcp_tools_are_enabled():
         "refresh_browser_cookies",
         "mfp_get_diary",
         "mfp_log_food",
-        "mfp_add_food_to_diary",
         "mfp_remove_food_from_diary",
         "mfp_get_meal_foods",
         "mfp_search_food",
@@ -20,11 +19,22 @@ def test_only_requested_mcp_tools_are_enabled():
 
 
 def test_the_steps_mfp_log_food_absorbed_are_no_longer_advertised():
-    # Resolving a history_id and reading a food's details were only ever stages
-    # of a lookup the server now runs itself, and every advertised tool costs
-    # its whole JSON schema on every model call.
+    # Resolving a history_id, reading a food's details, and adding an already
+    # resolved id were only ever stages of a lookup the server now runs itself,
+    # and every advertised tool costs its whole JSON schema on every model call.
     assert "mfp_resolve_meal_food" not in ESSENTIAL_MCP_TOOLS
     assert "mfp_get_food_details" not in ESSENTIAL_MCP_TOOLS
+    assert "mfp_add_food_to_diary" not in ESSENTIAL_MCP_TOOLS
+
+
+def test_prompt_keeps_the_calculator_off_the_totals():
+    # The calculator is wired in for real arithmetic, but meal and day totals
+    # already come back from mfp_log_food; recomputing them would cost an extra
+    # round trip to arrive at a number the agent was already holding.
+    assert "Use the calculator tool for arithmetic a question genuinely needs" in (
+        NORMALIZED_PROMPT
+    )
+    assert "never on entry, meal or day totals" in NORMALIZED_PROMPT
 
 
 def test_prompt_says_every_meal_argument_accepts_either_format():

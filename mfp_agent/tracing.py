@@ -48,6 +48,51 @@ def _safe(value: Any) -> Any:
     return str(value)
 
 
+def _field(source: Any, name: str) -> Any:
+    """Read one field from a mapping or an object, whichever the SDK returned."""
+    if isinstance(source, dict):
+        return source.get(name)
+    return getattr(source, name, None)
+
+
+def _counts(prompt: Any, cached: Any, completion: Any) -> dict[str, int]:
+    return {
+        "prompt_tokens": int(prompt or 0),
+        "cached_tokens": int(cached or 0),
+        "completion_tokens": int(completion or 0),
+    }
+
+
+def extract_usage(response: Any) -> dict[str, int] | None:
+    """Pull one model call's token counts out of an LLMResult.
+
+    The cached count is the interesting one: the prompt is re-read on every
+    turn of a request, so what matters is how much of it the server recognised
+    as an unchanged prefix rather than how large it is. Usage arrives in two
+    shapes — LangChain normalises it onto the AIMessage, and OpenAI-compatible
+    servers also return their own token_usage block — so try both.
+    """
+    for batch in getattr(response, "generations", []) or []:
+        for generation in batch:
+            usage = _field(getattr(generation, "message", None), "usage_metadata")
+            if usage:
+                return _counts(
+                    prompt=_field(usage, "input_tokens"),
+                    cached=_field(_field(usage, "input_token_details") or {}, "cache_read"),
+                    completion=_field(usage, "output_tokens"),
+                )
+    token_usage = _field(getattr(response, "llm_output", None) or {}, "token_usage")
+    if token_usage:
+        return _counts(
+            prompt=_field(token_usage, "prompt_tokens"),
+            cached=_field(
+                _field(token_usage, "prompt_tokens_details") or {}, "cached_tokens"
+            ),
+            completion=_field(token_usage, "completion_tokens"),
+        )
+    return None
+
+
 def _truncate(text: str, limit: int) -> str:
     text = " ".join(text.split())
     return text if len(text) <= limit else text[: limit - 1] + "…"
@@ -81,7 +126,7 @@ def _format_tool_result(output: Any) -> str:
 
 
 class ToolCallLogger(BaseCallbackHandler):
-    """Always-on, human-readable log line for every tool call.
+    """Always-on, human-readable log line for every tool call and model call.
 
     AgentTraceCallback below writes a complete JSONL trace, but it is opt-in
     (agent.debug) and meant for after-the-fact debugging. This callback
@@ -89,11 +134,50 @@ class ToolCallLogger(BaseCallbackHandler):
     of every tool call — name, arguments, result preview, and timing — shows
     up live wherever the process already logs (terminal, systemd journal,
     Telegram bot logs), regardless of debug mode.
+
+    One instance is created per request, so it also adds up that request's
+    token usage: `usage_summary()` reports what a single user message cost
+    across all the turns it took.
     """
 
     def __init__(self, logger: logging.Logger | None = None) -> None:
         self._logger = logger or TOOL_LOGGER
         self._started: dict[UUID, tuple[str, float]] = {}
+        self.model_calls = 0
+        self.prompt_tokens = 0
+        self.cached_tokens = 0
+        self.completion_tokens = 0
+
+    def on_llm_end(self, response: Any, *, run_id: UUID, **kwargs: Any) -> None:
+        usage = extract_usage(response)
+        if usage is None:
+            return
+        self.model_calls += 1
+        self.prompt_tokens += usage["prompt_tokens"]
+        self.cached_tokens += usage["cached_tokens"]
+        self.completion_tokens += usage["completion_tokens"]
+        self._logger.info(
+            "= model turn %d: %d prompt (%d cached), %d completion",
+            self.model_calls,
+            usage["prompt_tokens"],
+            usage["cached_tokens"],
+            usage["completion_tokens"],
+        )
+
+    def usage_summary(self) -> str:
+        """One-line total for the request, or "" if nothing reported usage."""
+        if not self.model_calls:
+            return ""
+        reused = (
+            f", {100 * self.cached_tokens // self.prompt_tokens}% of prompt reused"
+            if self.prompt_tokens
+            else ""
+        )
+        return (
+            f"{self.model_calls} model turns, {self.prompt_tokens} prompt tokens "
+            f"({self.cached_tokens} cached{reused}), "
+            f"{self.completion_tokens} completion tokens"
+        )
 
     def on_tool_start(
         self,
@@ -177,6 +261,7 @@ class AgentTraceCallback(BaseCallbackHandler):
             run_id=run_id,
             parent_run_id=parent_run_id,
             generations=generations,
+            usage=extract_usage(response),
         )
 
     def on_tool_start(
