@@ -13,6 +13,7 @@ from mfp_agent.config import (
     MULTIMODALITY_TEXT_ONLY,
     AppConfig,
     load_config,
+    load_mcp_connections,
 )
 
 
@@ -27,6 +28,19 @@ def isolated_config(monkeypatch, tmp_path):
 def write_config(tmp_path, **sections):
     path = tmp_path / "config.json"
     path.write_text(json.dumps(sections), encoding="utf-8")
+    return path
+
+
+def write_mcp(tmp_path, **servers):
+    path = tmp_path / "mcp.json"
+    path.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+    return path
+
+
+def executable(tmp_path, name="server-python"):
+    """A file standing in for the MCP server's interpreter, which must exist."""
+    path = tmp_path / name
+    path.write_text("", encoding="utf-8")
     return path
 
 
@@ -193,3 +207,90 @@ def test_max_tokens_must_be_an_integer(tmp_path):
 def test_an_explicit_missing_path_is_reported(tmp_path):
     with pytest.raises(FileNotFoundError, match="Config file not found"):
         load_config(tmp_path / "absent.json")
+
+
+# --- mcp.json ---------------------------------------------------------------
+
+
+def test_credentials_come_from_this_project_and_are_passed_to_the_server(
+    tmp_path, monkeypatch
+):
+    """The MyFitnessPal login lives in this project's .env, nowhere else.
+
+    mcp.json only names the variables; the values reaching the server process
+    are the ones resolved here, so rotating them is a one-file change.
+    """
+    command = executable(tmp_path)
+    path = write_mcp(
+        tmp_path,
+        myfitnesspal={
+            "command": str(command),
+            "args": ["-m", "mfp_mcp.server"],
+            "env": {
+                "MFP_USERNAME": "${MFP_USERNAME}",
+                "MFP_PASSWORD": "${MFP_PASSWORD}",
+            },
+        },
+    )
+    monkeypatch.setenv("MFP_USERNAME", "someone@example.invalid")
+    monkeypatch.setenv("MFP_PASSWORD", "a-password")
+
+    connections = load_mcp_connections(path)
+
+    assert connections["myfitnesspal"]["env"] == {
+        "MFP_USERNAME": "someone@example.invalid",
+        "MFP_PASSWORD": "a-password",
+    }
+    assert connections["myfitnesspal"]["args"] == ["-m", "mfp_mcp.server"]
+
+
+def test_a_missing_credential_fails_instead_of_reaching_the_server(
+    tmp_path, monkeypatch
+):
+    """Better a named error here than a silent fallback inside the server."""
+    path = write_mcp(
+        tmp_path,
+        myfitnesspal={
+            "command": str(executable(tmp_path)),
+            "env": {"MFP_PASSWORD": "${MFP_PASSWORD}"},
+        },
+    )
+    monkeypatch.delenv("MFP_PASSWORD", raising=False)
+
+    with pytest.raises(ValueError, match="MFP_PASSWORD is not set"):
+        load_mcp_connections(path)
+
+
+def test_placeholders_resolve_anywhere_in_the_connection(tmp_path, monkeypatch):
+    command = executable(tmp_path)
+    path = write_mcp(
+        tmp_path,
+        myfitnesspal={"command": "${MFP_PYTHON}", "args": ["--root", "${MFP_ROOT}"]},
+    )
+    monkeypatch.setenv("MFP_PYTHON", str(command))
+    monkeypatch.setenv("MFP_ROOT", "/srv/mfp")
+
+    connections = load_mcp_connections(path)
+
+    assert connections["myfitnesspal"]["command"] == str(command)
+    assert connections["myfitnesspal"]["args"] == ["--root", "/srv/mfp"]
+
+
+def test_transport_defaults_to_stdio(tmp_path):
+    path = write_mcp(tmp_path, myfitnesspal={"command": str(executable(tmp_path))})
+
+    assert load_mcp_connections(path)["myfitnesspal"]["transport"] == "stdio"
+
+
+def test_a_command_that_is_not_installed_is_reported(tmp_path):
+    path = write_mcp(tmp_path, myfitnesspal={"command": str(tmp_path / "absent")})
+
+    with pytest.raises(FileNotFoundError, match="MCP server 'myfitnesspal' command"):
+        load_mcp_connections(path)
+
+
+def test_a_file_without_servers_is_rejected(tmp_path):
+    path = write_mcp(tmp_path)
+
+    with pytest.raises(ValueError, match="No mcpServers found"):
+        load_mcp_connections(path)

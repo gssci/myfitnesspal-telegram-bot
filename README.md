@@ -55,7 +55,9 @@ never re-reads the diary to tell you what it just did.
 - `ffmpeg` on `PATH`, for Telegram audio conversion.
 - The [myfitnesspal-mcp-python](https://github.com/gssci/myfitnesspal-mcp-python)
   server, with its Python environment set up at the path referenced in
-  `mcp.json`.
+  `mcp.json`. Leave its own `.env` without MyFitnessPal credentials: this
+  project passes them in, and a second copy there would be a stale shadow with
+  nothing to say which of the two was authenticating.
 
 ## Setup
 
